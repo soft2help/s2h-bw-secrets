@@ -1,0 +1,52 @@
+# Deploy step for a self-hosted runner: take .env.production from Bitwarden and
+# keep it on the runner for 12 hours.
+# Store BW_CLIENTID, BW_CLIENTSECRET and BW_PASSWORD as repository secrets.
+# Do not use the cache on shared or ephemeral runners.
+name: deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      refresh_secrets:
+        description: "Pull the secrets again, ignoring the runner cache"
+        type: boolean
+
+jobs:
+  deploy:
+    runs-on: self-hosted
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/checkout@v4
+        with:
+          repository: soft2help/s2h-bw-secrets
+          path: .bw-secrets
+
+      - name: Secrets (runner cache, 12 h)
+        env:
+          BW_CLIENTID: ${{ secrets.BW_CLIENTID }}
+          BW_CLIENTSECRET: ${{ secrets.BW_CLIENTSECRET }}
+          BW_PASSWORD: ${{ secrets.BW_PASSWORD }}
+          REFRESH: ${{ inputs.refresh_secrets }}
+        run: |
+          set -euo pipefail
+          cache="$HOME/.deploy-secrets/${GITHUB_REPOSITORY##*/}.env.production"
+          mkdir -p "$(dirname "$cache")" && chmod 700 "$(dirname "$cache")"
+
+          if [ "$REFRESH" != "true" ] && [ -n "$(find "$cache" -mmin -720 -size +0 2>/dev/null)" ]; then
+            cp "$cache" .env.production
+          else
+            source .bw-secrets/bw-secrets.sh
+            bw_get_secrets production "${GITHUB_REPOSITORY##*/}"
+            install -m 600 .env.production "$cache"
+          fi
+          test -s .env.production
+
+      - name: Deploy
+        run: docker compose up -d --build
+
+      - name: Remove secrets from the workspace
+        if: always()
+        run: rm -f .env .env.production
